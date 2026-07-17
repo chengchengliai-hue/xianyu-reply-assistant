@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>闲鱼判断式自动回复助手</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="fish">鱼</span><div><strong>回复助手</strong><small>规则判断版 v0.1</small></div></div>
+      <nav>
+        <button class="nav active" data-page="dashboard">控制台</button>
+        <button class="nav" data-page="inbox">消息中心 <span id="attentionBadge" class="badge hidden">0</span></button>
+        <button class="nav" data-page="products">商品资料</button>
+        <button class="nav" data-page="rules">回复规则</button>
+        <button class="nav" data-page="logs">风险与日志</button>
+        <button class="nav" data-page="settings">连接设置</button>
+      </nav>
+      <div class="sidebar-status">
+        <span id="connectionDot" class="status-dot"></span>
+        <div><strong id="connectionText">正在检查</strong><small id="connectorType">连接器</small></div>
+      </div>
+    </aside>
+
+    <main>
+      <header>
+        <div><h1 id="pageTitle">控制台</h1><p id="pageSubtitle">查看机器人状态和今日运行情况</p></div>
+        <label class="switch-line"><span>自动回复</span><input id="autoReplyToggle" type="checkbox"><i></i></label>
+      </header>
+
+      <section id="page-dashboard" class="page active">
+        <div class="cards">
+          <article class="metric"><span>会话总数</span><strong id="metricConversations">0</strong></article>
+          <article class="metric"><span>待人工处理</span><strong id="metricAttention">0</strong></article>
+          <article class="metric"><span>等待发送</span><strong id="metricPending">0</strong></article>
+          <article class="metric"><span>今日已回复</span><strong id="metricSent">0</strong></article>
+        </div>
+        <article class="panel">
+          <div class="panel-head"><div><h2>运行状态</h2><p>自动回复默认关闭，确认规则后再开启。</p></div></div>
+          <div class="status-grid">
+            <div><span>连接模式</span><strong id="statusMode">-</strong></div>
+            <div><span>消息连接</span><strong id="statusOnline">-</strong></div>
+            <div><span>发送失败次数</span><strong id="statusFailures">0</strong></div>
+            <div><span>安全状态</span><strong id="statusSafety">正常</strong></div>
+          </div>
+        </article>
+        <article id="debugPanel" class="panel hidden">
+          <div class="panel-head"><div><h2>模拟消息测试</h2><p>不会连接闲鱼，用来验证规则、冷却和发送流程。</p></div></div>
+          <form id="debugForm" class="inline-form">
+            <input id="debugText" value="还在吗" maxlength="1000" placeholder="输入测试买家消息">
+            <input id="debugItemId" value="demo-item" maxlength="128" placeholder="商品ID">
+            <button type="submit" class="primary">注入测试消息</button>
+          </form>
+        </article>
+      </section>
+
+      <section id="page-inbox" class="page">
+        <div class="inbox-layout">
+          <article class="conversation-panel">
+            <div class="panel-head compact"><h2>会话</h2><button id="refreshConversations" class="ghost">刷新</button></div>
+            <div id="conversationList" class="conversation-list"><div class="empty">暂无会话</div></div>
+          </article>
+          <article class="chat-panel">
+            <div class="chat-head"><div><h2 id="chatBuyer">选择一个会话</h2><p id="chatMeta">查看消息和人工接管状态</p></div><button id="manualToggleButton" class="ghost" disabled>人工接管</button></div>
+            <div id="messageList" class="message-list"><div class="empty">收到消息后会显示在这里</div></div>
+            <form id="manualSendForm" class="chat-compose">
+              <input id="manualSendText" maxlength="1000" placeholder="人工回复内容" disabled>
+              <button class="primary" type="submit" disabled id="manualSendButton">发送并接管</button>
+            </form>
+          </article>
+        </div>
+      </section>
+
+      <section id="page-products" class="page">
+        <div class="split-layout">
+          <article class="panel form-panel">
+            <div class="panel-head"><div><h2>商品资料</h2><p>机器人只使用这里明确填写的信息。</p></div></div>
+            <form id="productForm" class="stack-form">
+              <label>商品ID<input name="item_id" required maxlength="128"></label>
+              <label>商品名称<input name="title" maxlength="500"></label>
+              <label>价格<input name="price" type="number" min="0" step="0.01"></label>
+              <div class="form-row">
+                <label>在售状态<select name="active"><option value="">未知</option><option value="true">在售</option><option value="false">已下架</option></select></label>
+                <label>是否包邮<select name="free_shipping"><option value="">未知</option><option value="true">包邮</option><option value="false">不包邮</option></select></label>
+                <label>支持自提<select name="supports_pickup"><option value="">未知</option><option value="true">支持</option><option value="false">不支持</option></select></label>
+              </div>
+              <label>发货时间<input name="dispatch_time" placeholder="例如：付款后24小时内"></label>
+              <label>成色说明<textarea name="condition_note" rows="2"></textarea></label>
+              <label>维修说明<textarea name="repair_note" rows="2"></textarea></label>
+              <label>库存说明<input name="stock_note"></label>
+              <div class="form-actions"><button type="button" id="productReset" class="ghost">清空</button><button class="primary" type="submit">保存商品</button></div>
+            </form>
+          </article>
+          <article class="panel table-panel">
+            <div class="panel-head"><div><h2>已配置商品</h2><p>点击编辑可回填左侧表单。</p></div></div>
+            <div class="table-wrap"><table><thead><tr><th>商品</th><th>价格</th><th>状态</th><th>包邮</th><th></th></tr></thead><tbody id="productRows"></tbody></table></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="page-rules" class="page">
+        <article class="panel">
+          <div class="panel-head"><div><h2>规则列表</h2><p>优先级越高越先执行，每条消息最多命中一条规则。</p></div><button id="newRuleButton" class="primary">新建规则</button></div>
+          <div class="table-wrap"><table><thead><tr><th>优先级</th><th>名称</th><th>匹配</th><th>处理</th><th>状态</th><th></th></tr></thead><tbody id="ruleRows"></tbody></table></div>
+        </article>
+        <article id="ruleEditor" class="panel hidden">
+          <div class="panel-head"><div><h2 id="ruleEditorTitle">新建规则</h2><p>复杂或不确定的情况请选择“转人工”。</p></div></div>
+          <form id="ruleForm" class="stack-form">
+            <input type="hidden" name="id">
+            <div class="form-row">
+              <label>规则名称<input name="name" required></label>
+              <label>优先级<input name="priority" type="number" value="100" required></label>
+              <label>作用商品ID<input name="scope_item_id" placeholder="留空代表全部"></label>
+            </div>
+            <div class="form-row">
+              <label>匹配方式<select name="match_type"><option value="exact_any">完全等于任一个</option><option value="contains_any">包含任一个</option><option value="contains_all">同时包含全部</option><option value="starts_with_any">以任一个开头</option><option value="regex">正则表达式</option></select></label>
+              <label>处理方式<select name="action"><option value="reply">自动回复</option><option value="manual">转人工</option><option value="ignore">忽略</option></select></label>
+              <label>风险等级<select name="risk_level"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+            </div>
+            <label>匹配词（每行一个）<textarea name="patterns" rows="4" required></textarea></label>
+            <label>回复模板<textarea name="reply_template" rows="3" placeholder="转人工或忽略时可留空"></textarea></label>
+            <div class="form-row">
+              <label>最小延迟（秒）<input name="delay_min_seconds" type="number" min="0" value="2"></label>
+              <label>最大延迟（秒）<input name="delay_max_seconds" type="number" min="0" value="5"></label>
+              <label>冷却时间（秒）<input name="cooldown_seconds" type="number" min="0" value="600"></label>
+              <label class="check-label"><input name="enabled" type="checkbox" checked>启用规则</label>
+            </div>
+            <div class="form-actions"><button type="button" id="cancelRuleButton" class="ghost">取消</button><button class="primary" type="submit">保存规则</button></div>
+          </form>
+        </article>
+      </section>
+
+      <section id="page-logs" class="page">
+        <div class="split-layout equal">
+          <article class="panel"><div class="panel-head"><h2>风险事件</h2></div><div id="riskLogs" class="log-list"><div class="empty">暂无风险事件</div></div></article>
+          <article class="panel"><div class="panel-head"><h2>操作日志</h2></div><div id="auditLogs" class="log-list"><div class="empty">暂无操作日志</div></div></article>
+        </div>
+      </section>
+
+      <section id="page-settings" class="page">
+        <article class="panel prose">
+          <h2>连接真实闲鱼账号</h2>
+          <p>第一版不在网页里接收或展示 Cookie。请在终端进入项目目录后执行：</p>
+          <pre>source .venv/bin/activate
+python -m app.cli set-cookie</pre>
+          <p>然后在 <code>.env</code> 中设置：</p>
+          <pre>XIANYU_CONNECTOR=xianyu
+XIANYU_ENABLED=true</pre>
+          <p>重启服务后，先保持自动回复关闭，确认连接在线、商品资料和规则正确，再手动开启。</p>
+          <div class="warning"><strong>注意</strong><span>这套连接使用闲鱼网页内部协议，不是面向普通个人卖家的官方开放接口。请先用低价值测试账号验证；遇到滑块、人脸验证或异常提示时停止机器人并人工处理。</span></div>
+        </article>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
