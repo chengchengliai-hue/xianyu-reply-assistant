@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.codex.xianyu-reply-assistant</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/bizi/Documents/tool/xianyu-reply-assistant/.venv/bin/python</string>
+        <string>-m</string>
+        <string>app.cli</string>
+        <string>serve</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/bizi/Documents/tool/xianyu-reply-assistant</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+        <key>XIANYU_CONNECTOR</key>
+        <string>xianyu</string>
+        <key>XIANYU_ENABLED</key>
+        <string>true</string>
+        <key>AUTO_REPLY_DEFAULT</key>
+        <string>false</string>
+        <key>MESSAGE_MAX_AGE_SECONDS</key>
+        <string>180</string>
+        <key>MAX_SENDS_PER_MINUTE</key>
+        <string>3</string>
+        <key>MAX_SENDS_PER_HOUR</key>
+        <string>30</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/bizi/Documents/tool/xianyu-reply-assistant/logs/service.out.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/bizi/Documents/tool/xianyu-reply-assistant/logs/service.err.log</string>
+</dict>
+</plist>

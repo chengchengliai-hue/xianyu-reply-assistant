@@ -15,6 +15,7 @@
         <button class="nav" data-page="inbox">消息中心 <span id="attentionBadge" class="badge hidden">0</span></button>
         <button class="nav" data-page="products">商品资料</button>
         <button class="nav" data-page="rules">回复规则</button>
+        <button class="nav" data-page="delivery">自动交付</button>
         <button class="nav" data-page="logs">风险与日志</button>
         <button class="nav" data-page="settings">连接设置</button>
       </nav>
@@ -132,6 +133,38 @@
         </article>
       </section>
 
+      <section id="page-delivery" class="page">
+        <div class="split-layout">
+          <article class="panel form-panel">
+            <div class="panel-head"><div><h2>网盘自动交付</h2><p>仅在确认闲鱼系统付款事件后发送，买家文字无法触发。</p></div></div>
+            <form id="deliveryForm" class="stack-form">
+              <label>商品ID<input name="item_id" required maxlength="128" placeholder="必须与闲鱼商品ID完全一致"></label>
+              <label>交付消息<textarea name="delivery_text" required maxlength="4000" rows="8" placeholder="示例：感谢购买。网盘链接：...&#10;提取码：...&#10;如链接失效请在闲鱼聊天联系我。"></textarea></label>
+              <label class="check-label"><input name="enabled" type="checkbox">启用此商品的交付规则</label>
+              <div class="warning"><strong>安全</strong><span>系统会同时核对系统消息、订单ID、商品ID和防重复记录；缺少任何一项都会转人工。</span></div>
+              <div class="form-actions"><button type="button" id="deliveryReset" class="ghost">清空</button><button class="primary" type="submit">保存交付规则</button></div>
+            </form>
+          </article>
+          <article class="panel table-panel">
+            <div class="panel-head"><div><h2>交付规则</h2><p>全局开关默认关闭，真实付款验证后再开启。</p></div><label class="switch-line"><span>自动交付</span><input id="autoDeliveryToggle" type="checkbox"><i></i></label></div>
+            <div class="table-wrap"><table><thead><tr><th>商品ID</th><th>交付内容</th><th>状态</th><th></th></tr></thead><tbody id="deliveryRuleRows"></tbody></table></div>
+            <div id="debugDeliveryPanel" class="debug-delivery hidden">
+              <h3>模拟付款测试</h3>
+              <p>只在模拟模式显示，用于验证防重复与发送记录。</p>
+              <form id="debugPaidForm" class="stack-form">
+                <label>商品ID<input id="debugPaidItemId" value="demo-item"></label>
+                <label>测试订单ID<input id="debugPaidOrderId" value="2026071900000001"></label>
+                <button class="ghost" type="submit">模拟已付款事件</button>
+              </form>
+            </div>
+          </article>
+        </div>
+        <article class="panel">
+          <div class="panel-head"><div><h2>交付记录</h2><p>每个订单只允许创建一次交付任务。</p></div><button id="refreshDeliveryLogs" class="ghost">刷新</button></div>
+          <div class="table-wrap"><table><thead><tr><th>时间</th><th>订单ID</th><th>商品ID</th><th>状态</th><th>说明</th></tr></thead><tbody id="deliveryLogRows"></tbody></table></div>
+        </article>
+      </section>
+
       <section id="page-logs" class="page">
         <div class="split-layout equal">
           <article class="panel"><div class="panel-head"><h2>风险事件</h2></div><div id="riskLogs" class="log-list"><div class="empty">暂无风险事件</div></div></article>
@@ -145,10 +178,9 @@
           <p>第一版不在网页里接收或展示 Cookie。请在终端进入项目目录后执行：</p>
           <pre>source .venv/bin/activate
 python -m app.cli set-cookie</pre>
-          <p>然后在 <code>.env</code> 中设置：</p>
-          <pre>XIANYU_CONNECTOR=xianyu
-XIANYU_ENABLED=true</pre>
-          <p>重启服务后，先保持自动回复关闭，确认连接在线、商品资料和规则正确，再手动开启。</p>
+          <p>macOS 后台服务会单独启用真实连接。保存 Cookie 后运行：</p>
+          <pre>./scripts/install_macos_service.sh</pre>
+          <p>启动后先保持自动回复和自动交付关闭，确认连接在线、商品资料和规则正确，再分别开启。</p>
           <div class="warning"><strong>注意</strong><span>这套连接使用闲鱼网页内部协议，不是面向普通个人卖家的官方开放接口。请先用低价值测试账号验证；遇到滑块、人脸验证或异常提示时停止机器人并人工处理。</span></div>
         </article>
       </section>

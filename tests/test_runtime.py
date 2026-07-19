@@ -79,3 +79,38 @@ async def test_manual_rule_never_sends(tmp_path):
         assert connector.sent == []
     finally:
         await runtime.stop()
+
+
+async def test_paid_order_auto_delivery_is_item_scoped_and_deduplicated(tmp_path):
+    config = replace(settings, database_path=tmp_path / "delivery.db", connector="mock")
+    database = Database(config.database_path)
+    database.initialize()
+    database.upsert_product({"item_id": "digital-item", "title": "电子资料", "active": True})
+    database.save_delivery_rule(
+        "digital-item", "网盘：https://example.test/file\n提取码：1234", True
+    )
+    database.set_setting("auto_delivery_enabled", True)
+    connector = MockConnector()
+    runtime = BotRuntime(config, database, connector, connect_enabled=True)
+    await runtime.start()
+    try:
+        await wait_until(lambda: connector.status()["online"])
+        await connector.inject(
+            "你好", conversation_id="delivery-conversation", item_id="digital-item"
+        )
+        order_id = "2026071900000001"
+        await connector.inject_paid_order(
+            order_id, conversation_id="delivery-conversation", item_id="digital-item"
+        )
+        await wait_until(lambda: len(connector.sent) == 1)
+        assert "提取码：1234" in connector.sent[0]["text"]
+        assert database.list_delivery_logs()[0]["status"] == "sent"
+
+        await connector.inject_paid_order(
+            order_id, conversation_id="delivery-conversation", item_id="digital-item"
+        )
+        await asyncio.sleep(0.2)
+        assert len(connector.sent) == 1
+        assert len(database.list_delivery_logs()) == 1
+    finally:
+        await runtime.stop()

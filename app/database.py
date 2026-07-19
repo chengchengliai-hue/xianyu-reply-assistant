@@ -99,11 +99,35 @@ CREATE TABLE IF NOT EXISTS send_tasks (
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
+    task_type TEXT NOT NULL DEFAULT 'reply',
+    source_ref TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_send_tasks_due ON send_tasks(status, scheduled_at);
+
+CREATE TABLE IF NOT EXISTS delivery_rules (
+    item_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    delivery_text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS delivery_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    order_id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL,
+    buyer_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_logs_created ON delivery_logs(created_at);
 
 CREATE TABLE IF NOT EXISTS risk_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -264,9 +288,22 @@ class Database:
     def initialize(self, auto_reply_default: bool = False) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(send_tasks)").fetchall()
+            }
+            if "task_type" not in columns:
+                conn.execute(
+                    "ALTER TABLE send_tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'reply'"
+                )
+            if "source_ref" not in columns:
+                conn.execute("ALTER TABLE send_tasks ADD COLUMN source_ref TEXT")
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES (?, ?, ?)",
                 ("auto_reply_enabled", json.dumps(auto_reply_default), utc_now_iso()),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES (?, ?, ?)",
+                ("auto_delivery_enabled", json.dumps(False), utc_now_iso()),
             )
             count = conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0]
             if count == 0:
@@ -379,6 +416,105 @@ class Database:
     def delete_product(self, item_id: str) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM products WHERE item_id = ?", (item_id,))
+
+    def list_delivery_rules(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery_rules ORDER BY updated_at DESC"
+            ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["enabled"] = bool(data["enabled"])
+            result.append(data)
+        return result
+
+    def get_delivery_rule(self, item_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM delivery_rules WHERE item_id=?", (item_id,)
+            ).fetchone()
+        data = _row_dict(row)
+        if data:
+            data["enabled"] = bool(data["enabled"])
+        return data
+
+    def save_delivery_rule(self, item_id: str, delivery_text: str, enabled: bool) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO delivery_rules(item_id, enabled, delivery_text, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(item_id) DO UPDATE SET enabled=excluded.enabled,
+                    delivery_text=excluded.delivery_text, updated_at=excluded.updated_at
+                """,
+                (item_id, int(enabled), delivery_text, now, now),
+            )
+        rule = self.get_delivery_rule(item_id)
+        if not rule:
+            raise KeyError(item_id)
+        return rule
+
+    def delete_delivery_rule(self, item_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM delivery_rules WHERE item_id=?", (item_id,))
+
+    def queue_delivery(
+        self,
+        event_id: str,
+        order_id: str,
+        conversation_id: str,
+        buyer_id: str,
+        item_id: str,
+        text: str,
+        scheduled_at: float,
+    ) -> int | None:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM delivery_logs WHERE event_id=? OR order_id=?",
+                (event_id, order_id),
+            ).fetchone()
+            if exists:
+                return None
+            cursor = conn.execute(
+                """
+                INSERT INTO delivery_logs(
+                    event_id, order_id, conversation_id, buyer_id, item_id,
+                    status, detail, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', '', ?, ?)
+                """,
+                (event_id, order_id, conversation_id, buyer_id, item_id, now, now),
+            )
+            delivery_log_id = int(cursor.lastrowid)
+            conn.execute(
+                """
+                INSERT INTO send_tasks(
+                    conversation_id, recipient_id, item_id, text, rule_id, rule_name,
+                    scheduled_at, task_type, source_ref, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, NULL, '自动交付', ?, 'delivery', ?, ?, ?)
+                """,
+                (
+                    conversation_id, buyer_id, item_id, text, scheduled_at,
+                    str(delivery_log_id), now, now,
+                ),
+            )
+        return delivery_log_id
+
+    def update_delivery_log(self, log_id: int, status: str, detail: str = "") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE delivery_logs SET status=?, detail=?, updated_at=? WHERE id=?",
+                (status, detail[:1000], utc_now_iso(), log_id),
+            )
+
+    def list_delivery_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery_logs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def list_rules(self, enabled_only: bool = False) -> list[dict[str, Any]]:
         sql = "SELECT * FROM rules"
@@ -539,6 +675,7 @@ class Database:
     def create_send_task(
         self, conversation_id: str, recipient_id: str, item_id: str | None, text: str,
         rule_id: int | None, rule_name: str, scheduled_at: float,
+        task_type: str = "reply", source_ref: str | None = None,
     ) -> int:
         now = utc_now_iso()
         with self.connect() as conn:
@@ -546,10 +683,13 @@ class Database:
                 """
                 INSERT INTO send_tasks(
                     conversation_id, recipient_id, item_id, text, rule_id, rule_name,
-                    scheduled_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    scheduled_at, task_type, source_ref, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (conversation_id, recipient_id, item_id, text, rule_id, rule_name, scheduled_at, now, now),
+                (
+                    conversation_id, recipient_id, item_id, text, rule_id, rule_name,
+                    scheduled_at, task_type, source_ref, now, now,
+                ),
             )
         return int(cursor.lastrowid)
 

@@ -44,3 +44,31 @@ def test_auto_reply_requires_online_connector(tmp_path):
     with TestClient(app) as client:
         response = client.put("/api/settings/auto-reply", json={"enabled": True})
         assert response.status_code == 409
+
+
+def test_delivery_rule_requires_known_product(tmp_path):
+    config = replace(settings, database_path=tmp_path / "delivery-api.db", connector="mock")
+    app = create_app(config)
+    with TestClient(app) as client:
+        missing = client.post(
+            "/api/delivery-rules",
+            json={"item_id": "missing", "delivery_text": "网盘链接", "enabled": True},
+        )
+        assert missing.status_code == 409
+
+        client.post(
+            "/api/products",
+            json={"item_id": "digital-item", "title": "电子资料", "active": True},
+        )
+        saved = client.post(
+            "/api/delivery-rules",
+            json={
+                "item_id": "digital-item",
+                "delivery_text": "网盘：https://example.test/file\n提取码：1234",
+                "enabled": True,
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json()["enabled"] is True
+        enabled = client.put("/api/settings/auto-delivery", json={"enabled": True})
+        assert enabled.status_code == 200

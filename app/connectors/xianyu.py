@@ -15,7 +15,7 @@ from app.connectors.protocol import (
     generate_mid,
     generate_sign,
     parse_cookie_string,
-    parse_incoming_envelope,
+    parse_incoming_envelopes,
     registration_message,
     sync_ack_message,
     text_send_message,
@@ -186,8 +186,7 @@ class XianyuConnector(Connector):
                             ack_headers[key] = incoming_headers[key]
                     await websocket.send(json.dumps({"code": 200, "headers": ack_headers}))
 
-                message = parse_incoming_envelope(envelope, self.my_user_id)
-                if message:
+                for message in parse_incoming_envelopes(envelope, self.my_user_id):
                     await handler(message)
 
     async def stop(self) -> None:

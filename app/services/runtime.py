@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 from app.config import Settings
 from app.connectors.base import Connector
 from app.connectors.mock import MockConnector
+from app.connectors.protocol import detect_paid_order_event
 from app.database import Database
-from app.models import IncomingMessage, MessageContext
+from app.models import IncomingMessage, MessageContext, PaidOrderEvent
 from app.reply_providers.rule_provider import RuleReplyProvider
 
 
@@ -52,6 +53,11 @@ class BotRuntime:
         self.database.add_audit("runtime_stop", "机器人服务已停止")
 
     async def handle_message(self, message: IncomingMessage) -> None:
+        paid_event = detect_paid_order_event(message)
+        if paid_event:
+            await self._handle_paid_order_event(paid_event)
+            return
+
         if message.is_self:
             conversation = self.database.get_conversation(message.conversation_id)
             if conversation:
@@ -146,6 +152,68 @@ class BotRuntime:
             message.conversation_id,
         )
 
+    async def _handle_paid_order_event(self, event: PaidOrderEvent) -> None:
+        conversation = self.database.get_conversation(event.conversation_id)
+        if not conversation:
+            self.database.add_risk(
+                "high",
+                "delivery_missing_conversation",
+                f"检测到已付款事件，但找不到对应会话；订单 {event.order_id}",
+                event.conversation_id,
+            )
+            return
+        if conversation.get("item_id") and conversation["item_id"] != event.item_id:
+            self.database.mark_attention(event.conversation_id, True)
+            self.database.add_risk(
+                "high",
+                "delivery_item_mismatch",
+                f"付款事件商品 {event.item_id} 与会话商品 {conversation['item_id']} 不一致",
+                event.conversation_id,
+            )
+            return
+
+        rule = self.database.get_delivery_rule(event.item_id)
+        if not rule or not rule.get("enabled"):
+            self.database.mark_attention(event.conversation_id, True)
+            self.database.add_risk(
+                "medium",
+                "delivery_rule_missing",
+                f"订单 {event.order_id} 已付款，但商品 {event.item_id} 未启用自动交付",
+                event.conversation_id,
+            )
+            return
+        if not bool(self.database.get_setting("auto_delivery_enabled", False)):
+            self.database.mark_attention(event.conversation_id, True)
+            self.database.add_risk(
+                "medium",
+                "auto_delivery_disabled",
+                f"订单 {event.order_id} 已付款；全局自动交付未开启，已转人工",
+                event.conversation_id,
+            )
+            return
+
+        delivery_log_id = self.database.queue_delivery(
+            event_id=event.event_id,
+            order_id=event.order_id,
+            conversation_id=event.conversation_id,
+            buyer_id=conversation["buyer_id"],
+            item_id=event.item_id,
+            text=rule["delivery_text"],
+            scheduled_at=time.time() + (0 if isinstance(self.connector, MockConnector) else 2),
+        )
+        if delivery_log_id is None:
+            self.database.add_audit(
+                "delivery_duplicate_skip",
+                f"订单 {event.order_id} 已处理，跳过重复付款事件",
+                event.conversation_id,
+            )
+            return
+        self.database.add_audit(
+            "delivery_queued",
+            f"订单 {event.order_id} 已确认付款，自动交付已进入发送队列",
+            event.conversation_id,
+        )
+
     async def send_manual(self, conversation_id: str, text: str) -> str:
         conversation = self.database.get_conversation(conversation_id)
         if not conversation:
@@ -175,15 +243,20 @@ class BotRuntime:
             await asyncio.sleep(0.5)
 
     async def _process_send_task(self, task: dict) -> None:
-        if not bool(self.database.get_setting("auto_reply_enabled", False)):
-            self.database.update_send_task(task["id"], "cancelled", "自动回复已关闭")
+        task_type = task.get("task_type") or "reply"
+        enabled_setting = "auto_delivery_enabled" if task_type == "delivery" else "auto_reply_enabled"
+        if not bool(self.database.get_setting(enabled_setting, False)):
+            reason = "自动交付已关闭" if task_type == "delivery" else "自动回复已关闭"
+            self.database.update_send_task(task["id"], "cancelled", reason)
+            self._update_delivery_from_task(task, "cancelled", reason)
             return
         conversation = self.database.get_conversation(task["conversation_id"])
         if not conversation:
             self.database.update_send_task(task["id"], "cancelled", "会话不存在")
             return
-        if conversation.get("manual"):
+        if conversation.get("manual") and task_type != "delivery":
             self.database.update_send_task(task["id"], "cancelled", "会话已由人工接管")
+            self._update_delivery_from_task(task, "cancelled", "会话已由人工接管")
             return
         if self.database.sent_count_since(60) >= self.config.max_sends_per_minute:
             self.database.update_send_task(task["id"], "pending", "达到每分钟上限", 15)
@@ -202,8 +275,15 @@ class BotRuntime:
                 task.get("rule_id"), external_id=external_id,
             )
             self.database.update_send_task(task["id"], "sent")
+            self._update_delivery_from_task(task, "sent")
             self.database.add_audit(
-                "auto_reply_sent", f"规则“{task['rule_name']}”回复发送成功", task["conversation_id"]
+                "auto_delivery_sent" if task_type == "delivery" else "auto_reply_sent",
+                (
+                    "网盘交付信息发送成功"
+                    if task_type == "delivery"
+                    else f"规则“{task['rule_name']}”回复发送成功"
+                ),
+                task["conversation_id"],
             )
             self._failure_streak = 0
         except Exception as exc:
@@ -211,19 +291,33 @@ class BotRuntime:
             attempts_after = int(task.get("attempts", 0)) + 1
             if attempts_after >= 3 or self._failure_streak >= 3:
                 self.database.update_send_task(task["id"], "failed", str(exc))
-                self.database.set_setting("auto_reply_enabled", False)
+                self.database.set_setting(enabled_setting, False)
+                self._update_delivery_from_task(task, "failed", str(exc))
                 self.database.add_risk(
                     "high", "send_circuit_breaker",
-                    "连续发送失败，已自动关闭回复：" + str(exc), task["conversation_id"],
+                    "连续发送失败，已自动关闭对应发送功能：" + str(exc), task["conversation_id"],
                 )
             else:
                 self.database.update_send_task(task["id"], "pending", str(exc), 10 * attempts_after)
+                self._update_delivery_from_task(task, "pending", str(exc))
+
+    def _update_delivery_from_task(self, task: dict, status: str, detail: str = "") -> None:
+        if (task.get("task_type") or "reply") != "delivery" or not task.get("source_ref"):
+            return
+        try:
+            log_id = int(task["source_ref"])
+        except (TypeError, ValueError):
+            return
+        self.database.update_delivery_log(log_id, status, detail)
 
     def status(self) -> dict:
         return {
             "connector": self.connector.status(),
             "connect_enabled": self.connect_enabled,
             "auto_reply_enabled": bool(self.database.get_setting("auto_reply_enabled", False)),
+            "auto_delivery_enabled": bool(
+                self.database.get_setting("auto_delivery_enabled", False)
+            ),
             "failure_streak": self._failure_streak,
         }
 

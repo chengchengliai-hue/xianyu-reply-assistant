@@ -5,6 +5,8 @@
     status: null,
     products: [],
     rules: [],
+    deliveryRules: [],
+    deliveryLogs: [],
     conversations: [],
     selectedConversation: null,
     editingRule: null
@@ -15,6 +17,7 @@
     inbox: ["消息中心", "查看会话、处理转人工消息"],
     products: ["商品资料", "维护机器人可以引用的确定信息"],
     rules: ["回复规则", "配置关键词、优先级和处理方式"],
+    delivery: ["自动交付", "确认付款后发送网盘链接并记录交付结果"],
     logs: ["风险与日志", "检查人工接管、失败与自动操作"],
     settings: ["连接设置", "安全配置真实闲鱼账号"]
   };
@@ -70,6 +73,7 @@
     if (name === "inbox") loadConversations();
     if (name === "products") loadProducts();
     if (name === "rules") loadRules();
+    if (name === "delivery") loadDelivery();
     if (name === "logs") loadLogs();
   }
 
@@ -80,6 +84,7 @@
       var connector = runtime.connector;
       var dashboard = state.status.dashboard;
       el("autoReplyToggle").checked = runtime.auto_reply_enabled;
+      el("autoDeliveryToggle").checked = runtime.auto_delivery_enabled;
       el("metricConversations").textContent = dashboard.conversations;
       el("metricAttention").textContent = dashboard.needs_attention;
       el("metricPending").textContent = dashboard.pending_sends;
@@ -92,6 +97,7 @@
       el("connectorType").textContent = "模式：" + (connector.type || "-");
       el("connectionDot").classList.toggle("online", Boolean(connector.online));
       el("debugPanel").classList.toggle("hidden", connector.type !== "mock");
+      el("debugDeliveryPanel").classList.toggle("hidden", connector.type !== "mock");
       var badge = el("attentionBadge");
       badge.textContent = dashboard.needs_attention;
       badge.classList.toggle("hidden", dashboard.needs_attention === 0);
@@ -110,6 +116,22 @@
         body: JSON.stringify({enabled: desired})
       });
       toast(desired ? "自动回复已开启" : "自动回复已关闭");
+      await loadStatus();
+    } catch (error) {
+      checkbox.checked = !desired;
+      toast(error.message, true);
+    }
+  }
+
+  async function toggleAutoDelivery() {
+    var checkbox = el("autoDeliveryToggle");
+    var desired = checkbox.checked;
+    try {
+      await api("/api/settings/auto-delivery", {
+        method: "PUT",
+        body: JSON.stringify({enabled: desired})
+      });
+      toast(desired ? "自动交付已开启" : "自动交付已关闭");
       await loadStatus();
     } catch (error) {
       checkbox.checked = !desired;
@@ -198,6 +220,84 @@
       await api("/api/products/" + encodeURIComponent(itemId), {method: "DELETE"});
       toast("商品资料已删除");
       await loadProducts();
+    } catch (error) { toast(error.message, true); }
+  }
+
+  async function loadDelivery() {
+    try {
+      var result = await Promise.all([api("/api/delivery-rules"), api("/api/delivery-logs")]);
+      state.deliveryRules = result[0];
+      state.deliveryLogs = result[1];
+      renderDeliveryRules();
+      renderDeliveryLogs();
+    } catch (error) { toast(error.message, true); }
+  }
+  function renderDeliveryRules() {
+    var rows = state.deliveryRules.map(function (rule) {
+      var preview = rule.delivery_text.length > 32 ? rule.delivery_text.slice(0, 32) + "…" : rule.delivery_text;
+      return "<tr><td><strong>" + esc(rule.item_id) + "</strong></td><td>" + esc(preview) +
+        "</td><td><span class='pill " + (rule.enabled ? "on" : "") + "'>" +
+        (rule.enabled ? "启用" : "停用") + "</span></td><td class='row-actions'><button data-delivery-edit='" +
+        esc(rule.item_id) + "'>编辑</button><button class='delete' data-delivery-delete='" + esc(rule.item_id) +
+        "'>删除</button></td></tr>";
+    }).join("");
+    el("deliveryRuleRows").innerHTML = rows || "<tr><td colspan='4' class='empty'>尚未配置交付规则</td></tr>";
+  }
+  function renderDeliveryLogs() {
+    var statusLabels = {pending: "等待发送", sent: "已发送", failed: "失败", cancelled: "已取消"};
+    var rows = state.deliveryLogs.map(function (log) {
+      return "<tr><td>" + esc(formatTime(log.created_at)) + "</td><td>" + esc(log.order_id) +
+        "</td><td>" + esc(log.item_id) + "</td><td>" + esc(statusLabels[log.status] || log.status) +
+        "</td><td>" + esc(log.detail || "-") + "</td></tr>";
+    }).join("");
+    el("deliveryLogRows").innerHTML = rows || "<tr><td colspan='5' class='empty'>暂无交付记录</td></tr>";
+  }
+  function resetDeliveryForm() { el("deliveryForm").reset(); }
+  function editDeliveryRule(itemId) {
+    var rule = state.deliveryRules.find(function (item) { return item.item_id === itemId; });
+    if (!rule) return;
+    var form = el("deliveryForm");
+    form.elements.item_id.value = rule.item_id;
+    form.elements.delivery_text.value = rule.delivery_text;
+    form.elements.enabled.checked = rule.enabled;
+  }
+  async function saveDeliveryRule(event) {
+    event.preventDefault();
+    var form = new FormData(event.target);
+    var payload = {
+      item_id: String(form.get("item_id") || "").trim(),
+      delivery_text: String(form.get("delivery_text") || "").trim(),
+      enabled: form.get("enabled") === "on"
+    };
+    try {
+      await api("/api/delivery-rules", {method: "POST", body: JSON.stringify(payload)});
+      toast("交付规则已保存");
+      resetDeliveryForm();
+      await loadDelivery();
+    } catch (error) { toast(error.message, true); }
+  }
+  async function deleteDeliveryRule(itemId) {
+    if (!window.confirm("确定删除商品 “" + itemId + "” 的交付规则吗？")) return;
+    try {
+      await api("/api/delivery-rules/" + encodeURIComponent(itemId), {method: "DELETE"});
+      toast("交付规则已删除");
+      await loadDelivery();
+    } catch (error) { toast(error.message, true); }
+  }
+  async function injectPaidOrder(event) {
+    event.preventDefault();
+    try {
+      await api("/api/debug/paid-order", {
+        method: "POST",
+        body: JSON.stringify({
+          order_id: el("debugPaidOrderId").value.trim(),
+          item_id: el("debugPaidItemId").value.trim(),
+          conversation_id: "demo-delivery-conversation",
+          buyer_id: "demo-delivery-buyer"
+        })
+      });
+      toast("模拟付款事件已注入");
+      window.setTimeout(loadDelivery, 700);
     } catch (error) { toast(error.message, true); }
   }
 
@@ -404,6 +504,7 @@
       node.addEventListener("click", function () { showPage(node.dataset.page); });
     });
     el("autoReplyToggle").addEventListener("change", toggleAutoReply);
+    el("autoDeliveryToggle").addEventListener("change", toggleAutoDelivery);
     el("debugForm").addEventListener("submit", injectDebug);
     el("productForm").addEventListener("submit", saveProduct);
     el("productReset").addEventListener("click", resetProductForm);
@@ -413,6 +514,16 @@
       if (edit) editProduct(edit);
       if (remove) deleteProduct(remove);
     });
+    el("deliveryForm").addEventListener("submit", saveDeliveryRule);
+    el("deliveryReset").addEventListener("click", resetDeliveryForm);
+    el("deliveryRuleRows").addEventListener("click", function (event) {
+      var edit = event.target.dataset.deliveryEdit;
+      var remove = event.target.dataset.deliveryDelete;
+      if (edit) editDeliveryRule(edit);
+      if (remove) deleteDeliveryRule(remove);
+    });
+    el("debugPaidForm").addEventListener("submit", injectPaidOrder);
+    el("refreshDeliveryLogs").addEventListener("click", loadDelivery);
     el("newRuleButton").addEventListener("click", function () { openRuleEditor(null); });
     el("cancelRuleButton").addEventListener("click", closeRuleEditor);
     el("ruleForm").addEventListener("submit", saveRule);

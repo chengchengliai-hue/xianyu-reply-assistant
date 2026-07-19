@@ -4,7 +4,16 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app.schemas import DebugInjectInput, ManualInput, ProductInput, RuleInput, SendInput, ToggleInput
+from app.schemas import (
+    DebugInjectInput,
+    DebugPaidInput,
+    DeliveryRuleInput,
+    ManualInput,
+    ProductInput,
+    RuleInput,
+    SendInput,
+    ToggleInput,
+)
 
 
 router = APIRouter(prefix="/api")
@@ -35,6 +44,20 @@ def set_auto_reply(payload: ToggleInput, request: Request) -> dict:
     return {"enabled": payload.enabled}
 
 
+@router.put("/settings/auto-delivery")
+def set_auto_delivery(payload: ToggleInput, request: Request) -> dict:
+    database, runtime = _services(request)
+    if payload.enabled and not runtime.status()["connector"].get("online"):
+        raise HTTPException(409, "连接器当前不在线，不能开启自动交付")
+    if payload.enabled and not any(rule["enabled"] for rule in database.list_delivery_rules()):
+        raise HTTPException(409, "至少需要启用一条商品交付规则")
+    database.set_setting("auto_delivery_enabled", payload.enabled)
+    database.add_audit(
+        "auto_delivery_toggle", "开启自动交付" if payload.enabled else "关闭自动交付"
+    )
+    return {"enabled": payload.enabled}
+
+
 @router.get("/products")
 def list_products(request: Request) -> list[dict]:
     database, _ = _services(request)
@@ -55,6 +78,40 @@ def delete_product(item_id: str, request: Request) -> dict:
     database.delete_product(item_id)
     database.add_audit("product_delete", "删除商品资料：" + item_id)
     return {"ok": True}
+
+
+@router.get("/delivery-rules")
+def list_delivery_rules(request: Request) -> list[dict]:
+    database, _ = _services(request)
+    return database.list_delivery_rules()
+
+
+@router.post("/delivery-rules")
+def save_delivery_rule(payload: DeliveryRuleInput, request: Request) -> dict:
+    database, _ = _services(request)
+    try:
+        database.product_dict(payload.item_id)
+    except KeyError:
+        raise HTTPException(409, "请先在商品资料中保存这个商品ID") from None
+    rule = database.save_delivery_rule(
+        payload.item_id, payload.delivery_text.strip(), payload.enabled
+    )
+    database.add_audit("delivery_rule_save", "保存自动交付规则：" + payload.item_id)
+    return rule
+
+
+@router.delete("/delivery-rules/{item_id}")
+def delete_delivery_rule(item_id: str, request: Request) -> dict:
+    database, _ = _services(request)
+    database.delete_delivery_rule(item_id)
+    database.add_audit("delivery_rule_delete", "删除自动交付规则：" + item_id)
+    return {"ok": True}
+
+
+@router.get("/delivery-logs")
+def list_delivery_logs(request: Request, limit: int = 100) -> list[dict]:
+    database, _ = _services(request)
+    return database.list_delivery_logs(max(1, min(limit, 500)))
 
 
 @router.get("/rules")
@@ -143,6 +200,31 @@ async def debug_inject(payload: DebugInjectInput, request: Request) -> dict:
         raise HTTPException(404, "仅模拟模式支持测试消息")
     try:
         message = await connector.inject(**payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "external_id": message.external_id}
+
+
+@router.post("/debug/paid-order")
+async def debug_paid_order(payload: DebugPaidInput, request: Request) -> dict:
+    database, runtime = _services(request)
+    connector = runtime.mock_connector()
+    if not connector:
+        raise HTTPException(404, "仅模拟模式支持测试付款事件")
+    try:
+        if not database.get_conversation(payload.conversation_id):
+            await connector.inject(
+                text="你好",
+                conversation_id=payload.conversation_id,
+                sender_id=payload.buyer_id,
+                sender_name="测试买家",
+                item_id=payload.item_id,
+            )
+        message = await connector.inject_paid_order(
+            order_id=payload.order_id,
+            conversation_id=payload.conversation_id,
+            item_id=payload.item_id,
+        )
     except Exception as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"ok": True, "external_id": message.external_id}
