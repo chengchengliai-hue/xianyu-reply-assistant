@@ -55,6 +55,19 @@ class RuleInput(BaseModel):
         return cleaned
 
 
+class DeliveryRuleInput(BaseModel):
+    item_id: str = Field(min_length=1, max_length=128)
+    delivery_text: str = Field(min_length=1, max_length=4000)
+    enabled: bool = False
+
+
+class DebugPaidInput(BaseModel):
+    order_id: str = Field(pattern=r"^\d{16,32}$")
+    conversation_id: str = Field(default="demo-conversation", min_length=1, max_length=128)
+    buyer_id: str = Field(default="demo-buyer", min_length=1, max_length=128)
+    item_id: str = Field(default="demo-item", min_length=1, max_length=128)
+
+
 class DebugInjectInput(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     conversation_id: str = "demo-conversation"

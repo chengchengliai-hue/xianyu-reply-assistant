@@ -116,6 +116,9 @@ td { padding: 12px 9px; border-bottom: 1px solid #eff0f2; font-size: 13px; verti
 .prose p { color: #555a62; line-height: 1.7; }
 pre { background: #202225; color: #f7f7f7; padding: 15px; border-radius: 10px; overflow: auto; }
 .warning { display: flex; gap: 14px; padding: 15px; border-radius: 11px; background: #fff5d5; line-height: 1.6; }
+.debug-delivery { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.debug-delivery h3 { margin: 0; font-size: 15px; }
+.debug-delivery p { color: var(--muted); font-size: 13px; }
 .toast { position: fixed; right: 24px; bottom: 24px; background: #202124; color: white; padding: 11px 16px; border-radius: 10px; opacity: 0; transform: translateY(12px); transition: .2s; pointer-events: none; }
 .toast.show { opacity: 1; transform: none; }
 .toast.error { background: var(--danger); }

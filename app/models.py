@@ -23,6 +23,15 @@ class IncomingMessage:
 
 
 @dataclass(slots=True)
+class PaidOrderEvent:
+    event_id: str
+    order_id: str
+    item_id: str
+    conversation_id: str
+    evidence: str
+
+
+@dataclass(slots=True)
 class ProductContext:
     item_id: str | None = None
     title: str = ""
